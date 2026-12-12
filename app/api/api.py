@@ -3,13 +3,23 @@ from contextlib import asynccontextmanager
 from secrets import compare_digest
 from threading import Lock
 import uvicorn
+from psycopg2 import Error as DatabaseError
+from pydantic import ValidationError
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.api.schemas import RecommendRequest, RecommendResponse
+from app.api.schemas import (
+    MAX_INTERACTION_BATCH_SIZE,
+    InteractionBatchRequest,
+    InteractionBatchResponse,
+    InteractionEvent,
+    InteractionRejection,
+    RecommendRequest,
+    RecommendResponse,
+)
 from app.config import API_HOST, API_PORT, DATA_DIR, RELOAD_MODEL_TOKEN
-from app.db.database import get_all_metro_stations, get_all_places
+from app.db.database import get_all_metro_stations, get_all_places, save_interaction_events
 
 model = None
 logger = logging.getLogger(__name__)
@@ -83,6 +93,40 @@ def recommend(req: RecommendRequest):
     except Exception:
         logger.exception("Не удалось сформировать рекомендации")
         raise HTTPException(status_code=500, detail="Не удалось сформировать рекомендации")
+
+
+@app.post("/interaction-events/batch", response_model=InteractionBatchResponse)
+def accept_interaction_events(req: InteractionBatchRequest):
+    if len(req.events) > MAX_INTERACTION_BATCH_SIZE:
+        raise HTTPException(status_code=413, detail="Batch exceeds 100 events")
+
+    valid = []
+    rejected = []
+    for index, raw_event in enumerate(req.events):
+        try:
+            event = InteractionEvent.model_validate(raw_event)
+        except ValidationError:
+            rejected.append(InteractionRejection(index=index, code="invalid_event"))
+        else:
+            valid.append((index, event))
+
+    try:
+        saved = save_interaction_events([event for _, event in valid]) if valid else []
+    except DatabaseError:
+        logger.exception("Could not save interaction events")
+        raise HTTPException(status_code=503, detail="Database unavailable")
+
+    accepted_ids = {}
+    for (index, event), accepted in zip(valid, saved, strict=True):
+        if accepted:
+            accepted_ids[event.id] = None
+        else:
+            rejected.append(InteractionRejection(index=index, id=event.id, code="event_id_conflict"))
+
+    return InteractionBatchResponse(
+        accepted_ids=list(accepted_ids),
+        rejected=sorted(rejected, key=lambda rejection: rejection.index),
+    )
 
 
 @app.get("/")

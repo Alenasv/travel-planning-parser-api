@@ -355,6 +355,56 @@ def test_parallel_reload_is_rejected_and_recommendations_remain_available(client
     assert client.post("/reload-model", headers=headers).status_code == 200
 
 
+@pytest.fixture
+def interaction_event():
+    return {
+        "id": "d6140e18-d9a4-4eb6-8c65-6cdfd096f754",
+        "installation_id": "c0d218e4-cee7-4e56-8e06-d9d269b459c2",
+        "type": "place_added",
+        "category": "Музеи",
+        "place_id": "museum-1",
+        "occurred_at": 1764583200000,
+    }
+
+
+def test_interaction_batch_reports_outcomes_per_record(client, monkeypatch, interaction_event):
+    new_event = {**interaction_event, "id": "ef1ea3ca-beb2-45d0-b060-016056d1c624"}
+    conflict = {**interaction_event, "category": "Парки"}
+    invalid = {**interaction_event, "place_id": None}
+    save = Mock(return_value=[True, True, False])
+    monkeypatch.setattr(api, "save_interaction_events", save)
+
+    response = client.post(
+        "/interaction-events/batch", json={"events": [interaction_event, invalid, new_event, conflict]},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "accepted_ids": [interaction_event["id"], new_event["id"]],
+        "rejected": [
+            {"index": 1, "id": None, "code": "invalid_event"},
+            {"index": 3, "id": interaction_event["id"], "code": "event_id_conflict"},
+        ],
+    }
+    assert [event.occurred_at for event in save.call_args.args[0]] == [1764583200000] * 3
+
+
+def test_interaction_batch_limit(client, monkeypatch, interaction_event):
+    save = Mock()
+    monkeypatch.setattr(api, "save_interaction_events", save)
+    response = client.post("/interaction-events/batch", json={"events": [interaction_event] * 101})
+    assert response.status_code == 413
+    save.assert_not_called()
+
+
+def test_interaction_batch_database_failure(client, monkeypatch, interaction_event):
+    save = Mock(side_effect=api.DatabaseError("commit failed"))
+    monkeypatch.setattr(api, "save_interaction_events", save)
+    response = client.post("/interaction-events/batch", json={"events": [interaction_event]})
+    assert response.status_code == 503
+    assert "accepted_ids" not in response.json()
+
+
 @pytest.mark.parametrize("failure", ["database", "empty", "model"])
 def test_failed_reload_releases_lock(client, backend, failure):
     if failure == "database":

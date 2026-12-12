@@ -8,6 +8,7 @@ from psycopg2 import sql
 import pytest
 
 from app.db import database, migrate
+from app.api.schemas import InteractionEvent
 
 
 @pytest.fixture
@@ -111,7 +112,7 @@ def postgres(monkeypatch):
 
 
 def test_postgres_schema_supports_repository_operations(postgres):
-    assert migrate.apply_migrations() == ["001_initial_schema.sql"]
+    assert migrate.apply_migrations() == ["001_initial_schema.sql", "002_interaction_events.sql"]
     assert migrate.apply_migrations() == []
     database.sync_places([{
         "id": "old", "name": "Old", "coords": {"lat": 59.94, "lon": 30.33},
@@ -137,7 +138,7 @@ def test_postgres_existing_compatible_tables_keep_data(postgres):
                 cursor.execute("INSERT INTO public.places (id, name) VALUES ('existing', 'Existing')")
     finally:
         conn.close()
-    assert migrate.apply_migrations() == ["001_initial_schema.sql"]
+    assert migrate.apply_migrations() == ["001_initial_schema.sql", "002_interaction_events.sql"]
     assert database.get_all_places()[0]["id"] == "existing"
 
 
@@ -152,5 +153,26 @@ def test_postgres_failed_batch_rolls_back(postgres, tmp_path):
         with conn.cursor() as cursor:
             cursor.execute("SELECT to_regclass('public.places'), to_regclass('public.schema_migrations')")
             assert cursor.fetchone() == (None, None)
+    finally:
+        conn.close()
+
+
+def test_postgres_interaction_event_retries_and_conflicts(postgres):
+    migrate.apply_migrations()
+    first = InteractionEvent(
+        id=uuid.uuid4(), installation_id=uuid.uuid4(), type="place_added",
+        category="Музеи", place_id="museum-1", occurred_at=1764583200000,
+    )
+    second = first.model_copy(update={"id": uuid.uuid4()})
+    conflict = first.model_copy(update={"occurred_at": first.occurred_at + 1})
+    assert database.save_interaction_events([first]) == [True]
+    assert database.save_interaction_events([first]) == [True]
+    assert database.save_interaction_events([first, second, conflict]) == [True, True, False]
+
+    conn = postgres()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT occurred_at FROM public.interaction_events")
+            assert cursor.fetchall() == [(first.occurred_at,), (first.occurred_at,)]
     finally:
         conn.close()

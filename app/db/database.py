@@ -1,4 +1,5 @@
 import logging
+from contextlib import closing
 
 import psycopg2
 from psycopg2.extras import execute_values, Json, RealDictCursor
@@ -23,6 +24,39 @@ DB_CONFIG = {
 
 def get_conn():
     return psycopg2.connect(**DB_CONFIG)
+
+
+def save_interaction_events(events):
+    results = []
+    with closing(get_conn()) as conn, conn, conn.cursor() as cursor:
+        for event in events:
+            event_id = str(event.id)
+            payload = (
+                str(event.installation_id), event.type, event.category,
+                event.place_id, event.occurred_at,
+            )
+            cursor.execute(
+                """
+                INSERT INTO public.interaction_events
+                    (id, installation_id, type, category, place_id, occurred_at)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (id) DO NOTHING
+                RETURNING id
+                """,
+                (event_id, *payload),
+            )
+            if cursor.fetchone() is not None:
+                results.append(True)
+                continue
+            cursor.execute(
+                """
+                SELECT installation_id::text, type, category, place_id, occurred_at
+                FROM public.interaction_events WHERE id = %s
+                """,
+                (event_id,),
+            )
+            results.append(cursor.fetchone() == payload)
+    return results
 
 
 def sync_places(data):
