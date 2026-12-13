@@ -121,6 +121,10 @@ class PlacesRecommender:
         }
 
         interaction_scores = self._interaction_scores(interaction_history) if interaction_history else {}
+        saved_ids = {
+            place_id for event_type, _, place_id, _ in interaction_history or ()
+            if event_type == "place_added"
+        }
         scored = []
 
         for i, p in enumerate(self.places):
@@ -177,15 +181,14 @@ class PlacesRecommender:
             })
 
         scored.sort(key=lambda x: x["_score"], reverse=True)
-        
-        
-
-        if pref_set or interaction_scores:
-            candidates = scored[:max(top_k * 2, 10)]
-            return self._diversify(candidates, top_k)
-        else:
-            candidates = self._select_by_quotas(scored, top_k)
-            return self._diversify(candidates, top_k)
+        candidates = [place for place in scored if place["id"] not in saved_ids]
+        if not (pref_set or interaction_scores):
+            candidates = self._select_by_quotas(candidates, top_k)
+        selected = self._diversify(candidates, top_k)
+        if len(selected) < top_k and saved_ids:
+            saved = [place for place in scored if place["id"] in saved_ids]
+            selected.extend(self._diversify(saved, top_k - len(selected)))
+        return selected
 
     def _select_by_quotas(self, items, top_k):
 
@@ -233,6 +236,8 @@ class PlacesRecommender:
 
         selected = [results[0]]
         remaining = results[1:]
+        clusters = {place["id"]: self._primary_cluster(place) for place in results}
+        cluster_counts = Counter([clusters[results[0]["id"]]])
 
         while len(selected) < max_k and remaining:
 
@@ -246,7 +251,8 @@ class PlacesRecommender:
                     for s in selected
                 )
 
-                mmr = (0.8 * cand["_score"]) - (0.2 * sim)  
+                repeats = cluster_counts[clusters[cand["id"]]]
+                mmr = (0.8 * cand["_score"]) - (0.2 * sim) - repeats
 
                 if mmr > best_score:
                     best_score = mmr
@@ -255,7 +261,9 @@ class PlacesRecommender:
             if best_idx == -1:
                 break
 
-            selected.append(remaining.pop(best_idx))
+            chosen = remaining.pop(best_idx)
+            selected.append(chosen)
+            cluster_counts[clusters[chosen["id"]]] += 1
 
         return selected
 
