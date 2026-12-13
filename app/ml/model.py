@@ -5,6 +5,9 @@ from app.utils.geo_utils import distance
 from .preference_profile import CLUSTERS, CORE_PREFERENCES, NOISE_TAGS, PREFERENCE_ALIASES
 
 
+INTERACTION_WEIGHTS = {"category_filtered": 1, "category_opened": 2, "place_added": 5}
+
+
 class PlacesRecommender:
 
     def __init__(self, places):
@@ -79,7 +82,34 @@ class PlacesRecommender:
             normalized[key if key != "other" else value] += 1
         return normalized
 
-    def recommend(self, user_preferences, metro_name=None, user_location=None, top_k=10):
+    def _interaction_scores(self, history):
+        places_by_id = {place["id"]: place for place in self.places}
+        categories = {(place.get("category") or "").strip().casefold() for place in self.places}
+        category_weights = Counter()
+        cluster_weights = Counter()
+        for event_type, category, place_id, count in history:
+            weight = INTERACTION_WEIGHTS[event_type] * count
+            place = places_by_id.get(place_id)
+            name = ((place or {}).get("category") or category).strip().casefold()
+            if name in categories:
+                category_weights[name] += weight
+            else:
+                cluster = self._map_to_ui_tag(name)
+                if cluster != "other" or name in PREFERENCE_ALIASES:
+                    cluster_weights[cluster] += weight
+
+        scores = {}
+        for place in self.places:
+            name = (place.get("category") or "").strip().casefold()
+            weight = category_weights[name] + cluster_weights[self._primary_cluster(place)]
+            if weight:
+                scores[place["id"]] = 2.0 * weight / (weight + 5)
+        return scores
+
+    def recommend(
+        self, user_preferences, metro_name=None, user_location=None, top_k=10,
+        interaction_history=None,
+    ):
 
         query = self.normalize_query(user_preferences)
         query_vec = self.model.encode([query.lower().strip()], normalize_embeddings=True)[0]
@@ -90,6 +120,7 @@ class PlacesRecommender:
             if (pref or "").strip() and not self._is_noise(pref)
         }
 
+        interaction_scores = self._interaction_scores(interaction_history) if interaction_history else {}
         scored = []
 
         for i, p in enumerate(self.places):
@@ -133,7 +164,8 @@ class PlacesRecommender:
                 dist_score * 1.5 +
                 name_bonus * 1.0 +
                 emb_score * 2.0 +
-                metro_bonus * 0.3
+                metro_bonus * 0.3 +
+                interaction_scores.get(p["id"], 0.0)
             )
 
             scored.append({
@@ -148,7 +180,7 @@ class PlacesRecommender:
         
         
 
-        if pref_set:
+        if pref_set or interaction_scores:
             candidates = scored[:max(top_k * 2, 10)]
             return self._diversify(candidates, top_k)
         else:
@@ -244,17 +276,17 @@ class PlacesRecommender:
 
         return out
 
+    def _primary_cluster(self, place):
+        theme = self._map_to_ui_tag(place.get("category"))
+        if theme != "other":
+            return theme
+        tags = place.get("ui_tags") or []
+        return next((key for key in CLUSTERS if key != "other" and key in tags), "other")
+
     def build_clusters(self):
         grouped = {key: [] for key in CLUSTERS}
         for place in self.places:
-            theme = self._map_to_ui_tag(place.get("category"))
-            if theme == "other":
-                tags = place.get("ui_tags") or []
-                theme = next(
-                    (key for key in CLUSTERS if key != "other" and key in tags),
-                    "other",
-                )
-            grouped[theme].append(place)
+            grouped[self._primary_cluster(place)].append(place)
 
         return [
             {

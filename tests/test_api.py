@@ -1,4 +1,5 @@
 from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -104,6 +105,37 @@ def test_recommend_defaults(client, backend):
     backend[0].recommend.assert_called_once_with(user_preferences=[], metro_name=None, top_k=10)
 
 
+@pytest.mark.parametrize("history", [[], [("category_opened", "Музеи", None, 1)]])
+def test_recommend_with_installation_id(client, backend, monkeypatch, history):
+    installation_id = "c0d218e4-cee7-4e56-8e06-d9d269b459c2"
+    load = Mock(return_value=history)
+    monkeypatch.setattr(api, "get_interaction_history", load)
+
+    original = client.post("/recommend", json={"user_preferences": []})
+    load.assert_not_called()
+    backend[0].recommend.reset_mock()
+    response = client.post(
+        "/recommend", json={"user_preferences": [], "installation_id": installation_id},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == original.json()
+    load.assert_called_once_with(UUID(installation_id))
+    expected = {"user_preferences": [], "metro_name": None, "top_k": 10}
+    if history:
+        expected["interaction_history"] = history
+    backend[0].recommend.assert_called_once_with(**expected)
+
+
+def test_recommend_when_history_is_unavailable(client, backend, monkeypatch):
+    monkeypatch.setattr(api, "get_interaction_history", Mock(side_effect=api.DatabaseError))
+    response = client.post("/recommend", json={
+        "user_preferences": [], "installation_id": "c0d218e4-cee7-4e56-8e06-d9d269b459c2",
+    })
+    assert response.status_code == 200
+    backend[0].recommend.assert_called_once_with(user_preferences=[], metro_name=None, top_k=10)
+
+
 def test_recommend_forwards_coordinates(client, backend):
     location = {"lat": 59.94, "lon": 30.33}
     response = client.post(
@@ -129,6 +161,7 @@ def test_recommend_forwards_coordinates(client, backend):
     {"user_preferences": [], "top_k": True},
     {"user_preferences": [], "top_k": "3"},
     {"user_preferences": [], "start_metro": []},
+    {"user_preferences": [], "installation_id": "invalid"},
     {"user_preferences": [], "user_location": {"lat": 91, "lon": 30}},
     {"user_preferences": [], "user_location": {"lat": 59, "lon": -181}},
     {"user_preferences": [], "user_location": {"lat": 59}},

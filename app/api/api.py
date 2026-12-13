@@ -19,7 +19,12 @@ from app.api.schemas import (
     RecommendResponse,
 )
 from app.config import API_HOST, API_PORT, DATA_DIR, RELOAD_MODEL_TOKEN
-from app.db.database import get_all_metro_stations, get_all_places, save_interaction_events
+from app.db.database import (
+    get_all_metro_stations,
+    get_all_places,
+    get_interaction_history,
+    save_interaction_events,
+)
 
 model = None
 logger = logging.getLogger(__name__)
@@ -75,6 +80,14 @@ def recommend(req: RecommendRequest):
     }
     if req.user_location is not None:
         arguments["user_location"] = req.user_location.model_dump()
+    if req.installation_id is not None:
+        try:
+            history = get_interaction_history(req.installation_id)
+        except DatabaseError:
+            logger.exception("Could not load interaction history")
+        else:
+            if history:
+                arguments["interaction_history"] = history
     try:
         recs = current_model.recommend(**arguments)
         return RecommendResponse(

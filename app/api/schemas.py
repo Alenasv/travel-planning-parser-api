@@ -61,6 +61,7 @@ class RecommendRequest(BaseModel):
     top_k: int = Field(default=10, ge=1, le=10, strict=True)
     start_metro: Optional[str] = None
     user_location: Optional[UserLocation] = None
+    installation_id: UUID | None = None
 
 
 class RecommendedPlace(BaseModel):

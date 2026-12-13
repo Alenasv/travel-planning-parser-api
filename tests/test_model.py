@@ -217,3 +217,21 @@ print(json.dumps(recommender.build_clusters(), ensure_ascii=True, sort_keys=True
         results.append(json.loads(process.stdout))
     assert results[0] == results[1]
     assert [(cluster["id"], cluster["key"]) for cluster in results[0]] == [(3, "food"), (4, "religion")]
+def test_interaction_history_ranks_places_by_event_weight(make_recommender, places):
+    recommender = make_recommender(places)
+    history = [
+        ("category_filtered", "Культура", None, 1),
+        ("category_opened", "Парки и природа", None, 1),
+        ("place_added", "Культура", "food-1", 1),
+    ]
+    result = recommender.recommend([], top_k=3, interaction_history=history)
+    assert [place["id"] for place in result] == ["food-1", "nature-1", "culture-1"]
+
+
+def test_unmatched_interaction_history_uses_cold_start(make_recommender, places):
+    recommender = make_recommender(places)
+    history = [("place_added", "Космолёт", "removed", 1)]
+    result = recommender.recommend([], top_k=3, interaction_history=history)
+    assert [place["id"] for place in result] == [
+        place["id"] for place in recommender.recommend([], top_k=3)
+    ]

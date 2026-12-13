@@ -26,6 +26,20 @@ def get_conn():
     return psycopg2.connect(**DB_CONFIG)
 
 
+def get_interaction_history(installation_id):
+    with closing(get_conn()) as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT type, category, place_id, count(*)
+            FROM public.interaction_events
+            WHERE installation_id = %s
+            GROUP BY type, category, place_id
+            """,
+            (str(installation_id),),
+        )
+        return cursor.fetchall()
+
+
 def save_interaction_events(events):
     results = []
     with closing(get_conn()) as conn, conn, conn.cursor() as cursor:

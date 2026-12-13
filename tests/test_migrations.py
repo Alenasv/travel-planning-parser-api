@@ -168,6 +168,10 @@ def test_postgres_interaction_event_retries_and_conflicts(postgres):
     assert database.save_interaction_events([first]) == [True]
     assert database.save_interaction_events([first]) == [True]
     assert database.save_interaction_events([first, second, conflict]) == [True, True, False]
+    assert database.get_interaction_history(first.installation_id) == [
+        ("place_added", "Музеи", "museum-1", 2),
+    ]
+    assert database.get_interaction_history(uuid.uuid4()) == []
 
     conn = postgres()
     try:
