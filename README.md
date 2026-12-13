@@ -89,20 +89,19 @@ classDiagram
 
 ## Проверки
 
-Настроены [GitHub Actions](.github/workflows/ci.yml) и автоматизированные тесты API, рекомендаций, сохранности данных и миграций PostgreSQL.
+Настроены [GitHub Actions](.github/workflows/ci.yml) и автоматизированные тесты API, рекомендаций и сохранности данных.
 
 Для локального запуска тестов используется Python 3.11:
 
 ```bash
 python -m pip install -r requirements.txt -r requirements-test.txt
-python -m pytest tests/test_api.py tests/test_data_updates.py tests/test_migrations.py tests/test_model.py tests/evaluate_model.py -q
+python -m pytest tests/test_api.py tests/test_data_updates.py tests/test_model.py tests/evaluate_model.py -q
 ```
 
-Тестам с настоящим энкодером нужны скачанные веса или доступ к сети. Проверки PostgreSQL используют отдельный тестовый сервер через `TEST_POSTGRES_DSN`; без него пропускаются.
+Тестам с настоящим энкодером нужны скачанные веса или доступ к сети.
 
 [Набор мест](tests/fixtures/mock_places.json) и [пять сценариев рекомендаций](tests/fixtures/test_cases.json) включены в репозиторий. Они используются для регрессионных проверок; независимая оценка качества и сравнение с базовым алгоритмом пока не проводились.
 
-Начальная схема находится в [SQL-миграциях](app/db/migrations), команда применения — `python -m app.db.migrate`. Миграции используют настройки `DB_*` из окружения, выполняются транзакционно и учитывают уже применённые версии.
 
 ## Лицензия
 
