@@ -245,6 +245,31 @@ def test_recommendations_mix_similarly_ranked_categories(make_recommender, place
     assert [place["id"] for place in result] == ["culture-1", "nature-1", "culture-2"]
 
 
+def test_diversity_considers_places_beyond_top_scoring_candidates(make_recommender):
+    places = [
+        {"id": f"museum-{index}", "category": "Культура"}
+        for index in range(12)
+    ] + [{"id": "park", "category": "Природа"}]
+    recommender = make_recommender(places)
+    result = recommender.recommend(["Культура", "Природа"], top_k=2)
+    assert [place["id"] for place in result] == ["museum-0", "park"]
+
+
+def test_all_saved_places_can_fill_recommendations_without_duplicates(make_recommender):
+    places = [
+        {"id": "museum-1", "category": "Музеи"},
+        {"id": "museum-2", "category": "Музеи"},
+    ]
+    history = [
+        ("place_added", "Музеи", "museum-1", 3),
+        ("place_added", "Музеи", "museum-2", 1),
+    ]
+    recommender = make_recommender(places)
+    result = recommender.recommend([], top_k=5, interaction_history=history)
+    assert {place["id"] for place in result} == {"museum-1", "museum-2"}
+    assert len(result) == 2
+
+
 def test_unmatched_interaction_history_uses_cold_start(make_recommender, places):
     recommender = make_recommender(places)
     history = [("place_added", "Космолёт", "removed", 1)]
