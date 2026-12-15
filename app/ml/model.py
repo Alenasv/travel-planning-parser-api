@@ -6,6 +6,8 @@ from .preference_profile import CLUSTERS, CORE_PREFERENCES, NOISE_TAGS, PREFEREN
 
 
 INTERACTION_WEIGHTS = {"category_filtered": 1, "category_opened": 2, "place_added": 5}
+EXCLUDED_PLACE_PENALTY = 1.0
+OTHER_CLUSTER_NAME = CLUSTERS["other"]["name"].casefold()
 
 
 class PlacesRecommender:
@@ -66,7 +68,7 @@ class PlacesRecommender:
         parts = []
         for pref in prefs or []:
             value = (pref or "").strip().casefold()
-            if not value or self._is_noise(value):
+            if not value or (self._is_noise(value) and value != OTHER_CLUSTER_NAME):
                 continue
             key = PREFERENCE_ALIASES.get(value)
             parts.append(CLUSTERS[key]["name"].casefold() if key else value)
@@ -76,10 +78,10 @@ class PlacesRecommender:
         normalized = Counter()
         for pref in prefs or []:
             value = (pref or "").strip().casefold()
-            if not value or self._is_noise(value):
+            if not value or (self._is_noise(value) and value != OTHER_CLUSTER_NAME):
                 continue
             key = self._map_to_ui_tag(value)
-            normalized[key if key != "other" else value] += 1
+            normalized[key if key != "other" or value in PREFERENCE_ALIASES else value] += 1
         return normalized
 
     def _interaction_scores(self, history):
@@ -88,6 +90,8 @@ class PlacesRecommender:
         category_weights = Counter()
         cluster_weights = Counter()
         for event_type, category, place_id, count in history:
+            if event_type not in INTERACTION_WEIGHTS:
+                continue
             weight = INTERACTION_WEIGHTS[event_type] * count
             place = places_by_id.get(place_id)
             name = ((place or {}).get("category") or category).strip().casefold()
@@ -124,6 +128,14 @@ class PlacesRecommender:
         saved_ids = {
             place_id for event_type, _, place_id, _ in interaction_history or ()
             if event_type == "place_added"
+        }
+        saved_ids.difference_update(
+            place_id for event_type, _, place_id, _ in interaction_history or ()
+            if event_type == "place_removed"
+        )
+        excluded_ids = {
+            place_id for event_type, _, place_id, _ in interaction_history or ()
+            if event_type == "recommendation_excluded"
         }
         scored = []
 
@@ -169,7 +181,8 @@ class PlacesRecommender:
                 name_bonus * 1.0 +
                 emb_score * 2.0 +
                 metro_bonus * 0.3 +
-                interaction_scores.get(p["id"], 0.0)
+                interaction_scores.get(p["id"], 0.0) -
+                EXCLUDED_PLACE_PENALTY * (p["id"] in excluded_ids)
             )
 
             scored.append({
@@ -182,9 +195,12 @@ class PlacesRecommender:
 
         scored.sort(key=lambda x: x["_score"], reverse=True)
         candidates = [place for place in scored if place["id"] not in saved_ids]
-        if not (pref_set or interaction_scores):
+        if not (pref_set or interaction_scores or excluded_ids.intersection(p["id"] for p in candidates)):
             candidates = self._select_by_quotas(candidates, top_k)
-        selected = self._diversify(candidates, top_k)
+        preferred_clusters = pref_set.intersection(CLUSTERS)
+        selected = self._diversify(
+            candidates, top_k, preferred_clusters if len(preferred_clusters) > 1 else (),
+        )
         if len(selected) < top_k and saved_ids:
             saved = [place for place in scored if place["id"] in saved_ids]
             selected.extend(self._diversify(saved, top_k - len(selected)))
@@ -225,7 +241,7 @@ class PlacesRecommender:
 
         return selected[:top_k]
 
-    def _diversify(self, results, max_k=10):
+    def _diversify(self, results, max_k=10, preferred_clusters=()):
 
         if not results:
             return []
@@ -234,25 +250,30 @@ class PlacesRecommender:
         if not results:
             return []
 
-        selected = [results[0]]
-        remaining = results[1:]
         clusters = {place["id"]: self._primary_cluster(place) for place in results}
-        cluster_counts = Counter([clusters[results[0]["id"]]])
+        remaining = list(results)
+        selected = []
+        cluster_counts = Counter()
+        uncovered = set(preferred_clusters)
+        if not uncovered:
+            first = remaining.pop(0)
+            selected.append(first)
+            cluster_counts[clusters[first["id"]]] += 1
 
         while len(selected) < max_k and remaining:
 
             best_idx = -1
-            best_score = -1e9
+            best_score = (False, float("-inf"))
 
             for i, cand in enumerate(remaining):
 
                 sim = max(
-                    np.dot(cand["_embedding"], s["_embedding"])
-                    for s in selected
+                    (np.dot(cand["_embedding"], s["_embedding"]) for s in selected),
+                    default=0.0,
                 )
 
-                repeats = cluster_counts[clusters[cand["id"]]]
-                mmr = (0.8 * cand["_score"]) - (0.2 * sim) - repeats
+                cluster = clusters[cand["id"]]
+                mmr = (cluster in uncovered, 0.8 * cand["_score"] - 0.2 * sim - cluster_counts[cluster])
 
                 if mmr > best_score:
                     best_score = mmr
@@ -264,6 +285,7 @@ class PlacesRecommender:
             chosen = remaining.pop(best_idx)
             selected.append(chosen)
             cluster_counts[clusters[chosen["id"]]] += 1
+            uncovered.discard(clusters[chosen["id"]])
 
         return selected
 

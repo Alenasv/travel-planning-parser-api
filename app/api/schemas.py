@@ -22,15 +22,18 @@ class InteractionEvent(BaseModel):
 
     id: UUID
     installation_id: UUID
-    type: Literal["category_opened", "category_filtered", "place_added"]
+    type: Literal[
+        "category_opened", "category_filtered", "place_added",
+        "recommendation_excluded", "place_removed",
+    ]
     category: EventText
     place_id: EventText | None = None
     occurred_at: int = Field(strict=True, ge=0, le=2**63 - 1)
 
     @model_validator(mode="after")
     def validate_place_id(self):
-        if (self.type == "place_added") != (self.place_id is not None):
-            raise ValueError("place_id is required only for place_added")
+        if (self.type in {"place_added", "recommendation_excluded", "place_removed"}) != (self.place_id is not None):
+            raise ValueError("place_id is required for place events and must be absent for category events")
         return self
 
 

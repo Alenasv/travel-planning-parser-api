@@ -400,7 +400,9 @@ def interaction_event():
     }
 
 
-def test_interaction_batch_reports_outcomes_per_record(client, monkeypatch, interaction_event):
+@pytest.mark.parametrize("event_type", ["place_added", "recommendation_excluded", "place_removed"])
+def test_interaction_batch_reports_outcomes_per_record(client, monkeypatch, interaction_event, event_type):
+    interaction_event = {**interaction_event, "type": event_type}
     new_event = {**interaction_event, "id": "ef1ea3ca-beb2-45d0-b060-016056d1c624"}
     conflict = {**interaction_event, "category": "Парки"}
     invalid = {**interaction_event, "place_id": None}

@@ -1,5 +1,6 @@
 import logging
 from contextlib import closing
+from time import time_ns
 
 import psycopg2
 from psycopg2.extras import execute_values, Json, RealDictCursor
@@ -13,6 +14,7 @@ from app.config import (
 )
 
 logger = logging.getLogger(__name__)
+EXCLUSION_WINDOW_MS = 14 * 24 * 60 * 60 * 1000
 
 DB_CONFIG = {
     "dbname": DB_NAME,
@@ -27,15 +29,39 @@ def get_conn():
 
 
 def get_interaction_history(installation_id):
+    now_ms = time_ns() // 1_000_000
     with closing(get_conn()) as conn, conn.cursor() as cursor:
         cursor.execute(
             """
-            SELECT type, category, place_id, count(*)
-            FROM public.interaction_events
-            WHERE installation_id = %s
+            WITH history AS (
+                SELECT type, category, place_id, occurred_at
+                FROM public.interaction_events
+                WHERE installation_id = %s
+            ), latest_place_actions AS (
+                SELECT place_id,
+                    max(occurred_at) FILTER (WHERE type = 'place_added') AS added_at,
+                    max(occurred_at) FILTER (WHERE type = 'place_removed') AS removed_at,
+                    max(occurred_at) FILTER (
+                        WHERE type IN ('recommendation_excluded', 'place_removed')
+                    ) AS discouraged_at
+                FROM history
+                WHERE place_id IS NOT NULL AND occurred_at <= %s
+                GROUP BY place_id
+            )
+            SELECT type, category, place_id, count(*) FROM history
+            WHERE type NOT IN ('recommendation_excluded', 'place_removed')
             GROUP BY type, category, place_id
+            UNION ALL
+            SELECT 'place_removed', NULL, place_id, 1
+            FROM latest_place_actions
+            WHERE removed_at > coalesce(added_at, -1)
+            UNION ALL
+            SELECT 'recommendation_excluded', NULL, place_id, 1
+            FROM latest_place_actions
+            WHERE discouraged_at > %s
+                AND discouraged_at > coalesce(added_at, -1)
             """,
-            (str(installation_id),),
+            (str(installation_id), now_ms, now_ms - EXCLUSION_WINDOW_MS),
         )
         return cursor.fetchall()
 

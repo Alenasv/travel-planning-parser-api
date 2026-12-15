@@ -164,7 +164,7 @@ def test_duplicate_preferences_do_not_inflate_scores(make_recommender, places):
 
 def test_noise_preferences_use_cold_start(make_recommender, places):
     recommender = make_recommender(places)
-    noise = recommender.recommend(["", "новое на сайте", "Интересные места"], top_k=3)
+    noise = recommender.recommend(["", "новое на сайте", "прочее"], top_k=3)
     empty = recommender.recommend([], top_k=3)
     assert [(p["id"], p["_score"]) for p in noise] == [(p["id"], p["_score"]) for p in empty]
 
@@ -277,3 +277,40 @@ def test_unmatched_interaction_history_uses_cold_start(make_recommender, places)
     assert [place["id"] for place in result] == [
         place["id"] for place in recommender.recommend([], top_k=3)
     ]
+
+
+def test_explicit_other_cluster_is_ranked_and_covered(make_recommender, places):
+    places.append({"id": "other-1", "name": "Площадь", "category": "Городская площадь"})
+    recommender = make_recommender(places)
+    assert recommender.recommend(["Интересные места"], top_k=1)[0]["id"] == "other-1"
+    result = recommender.recommend(["Культура и музеи", "Интересные места"], top_k=2)
+    assert {place["id"] for place in result} == {"culture-1", "other-1"}
+
+
+def test_recommendation_exclusion_penalizes_only_the_excluded_place(make_recommender):
+    recommender = make_recommender([
+        {"id": "museum-1", "category": "Культура"},
+        {"id": "museum-2", "category": "Культура"},
+    ])
+    before = recommender.recommend(["Культура"], top_k=2)
+    history = [("recommendation_excluded", None, "museum-1", 3)]
+    after = recommender.recommend(["Культура"], top_k=2, interaction_history=history)
+    assert [place["id"] for place in after] == ["museum-2", "museum-1"]
+    assert after[0]["_score"] == before[1]["_score"]
+    assert after[1]["_score"] == before[0]["_score"] - 1
+
+
+@pytest.mark.parametrize("recent", [False, True])
+def test_removed_place_returns_to_candidates(make_recommender, recent):
+    recommender = make_recommender([
+        {"id": "museum-1", "category": "Культура"},
+        {"id": "museum-2", "category": "Культура"},
+    ])
+    history = [
+        ("place_added", "Культура", "museum-1", 1),
+        ("place_removed", None, "museum-1", 1),
+    ]
+    if recent:
+        history.append(("recommendation_excluded", None, "museum-1", 1))
+    result = recommender.recommend(["Культура"], top_k=1, interaction_history=history)
+    assert result[0]["id"] == ("museum-2" if recent else "museum-1")
