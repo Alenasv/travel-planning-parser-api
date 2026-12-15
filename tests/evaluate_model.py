@@ -1,7 +1,10 @@
 import os
 import json
+from math import log2
+from statistics import mean
 import pytest
 from app.ml.model import PlacesRecommender
+from app.ml.preference_profile import CLUSTERS
 from app.utils.geo_utils import distance
 
 
@@ -76,6 +79,78 @@ def test_global_hit_rate_threshold(recommender):
             
     hit_rate = (hits / len(cases)) * 100
     assert hit_rate >= 80.0, f"ошибка текущий Hit Rate@3: {hit_rate:.1f}%"
+
+
+def test_recommendation_metrics_report(recommender):
+    top_k = 5
+    cluster_by_place = {
+        place["id"]: cluster["key"]
+        for cluster in recommender.build_clusters()
+        for place in cluster["places"]
+    }
+    scenarios = load_cases_from_json()
+    catalog_ids = {str(place_id).removesuffix(".html") for place_id in cluster_by_place}
+    groups = {
+        "cold_start_without_interests": [({}, None, None)],
+        "cold_start_with_interests": [(case, None, None) for case in scenarios],
+        "personalization_baseline": [
+            (case, None, case["evaluation_history"])
+            for case in scenarios if case.get("evaluation_history")
+        ],
+        "personalization_with_history": [
+            (case, case["evaluation_history"], case["evaluation_history"])
+            for case in scenarios if case.get("evaluation_history")
+        ],
+    }
+    report = {}
+    for group, runs in groups.items():
+        metrics = {}
+        for case, history, evaluation_history in runs:
+            prefs = case.get("prefs", [])
+            results = recommender.recommend(
+                prefs, user_location=case.get("user_location"),
+                top_k=top_k, interaction_history=history,
+            )
+            result_ids = [str(place["id"]).removesuffix(".html") for place in results]
+            clusters = {cluster_by_place[place["id"]] for place in results}
+            values = {
+                "distinct_categories_at_5": len(clusters),
+                "full_list_rate_at_5": int(len(results) == top_k),
+            }
+            relevance = {
+                item["id"].removesuffix(".html"): item.get("relevance", 1)
+                for item in case.get("expected", [])
+                if item["id"].removesuffix(".html") in catalog_ids
+            }
+            if relevance:
+                gains = [relevance.get(place_id, 0) for place_id in result_ids]
+                ideal = sorted(relevance.values(), reverse=True)[:top_k]
+                dcg = sum((2**gain - 1) / log2(rank + 2) for rank, gain in enumerate(gains))
+                ideal_dcg = sum((2**gain - 1) / log2(rank + 2) for rank, gain in enumerate(ideal))
+                values["hit_rate_at_5"] = int(any(gains))
+                if ideal_dcg:
+                    values["ndcg_at_5"] = dcg / ideal_dcg
+            selected = recommender.normalize_preferences(prefs).keys() & CLUSTERS.keys()
+            if selected:
+                values["interest_coverage_at_5"] = len(selected & clusters) / len(selected)
+            excluded = {
+                place_id.removesuffix(".html")
+                for event_type, _, place_id, _ in evaluation_history or ()
+                if event_type == "recommendation_excluded"
+            }
+            if excluded:
+                values["excluded_place_repeat_rate_at_5"] = len(excluded.intersection(result_ids)) / len(excluded)
+            for metric, value in values.items():
+                metrics.setdefault(metric, []).append(value)
+        report[group] = {
+            "scenarios": len(runs),
+            "metrics": {
+                metric: {"mean": round(mean(values), 4), "scenarios": len(values)}
+                for metric, values in metrics.items()
+            },
+        }
+    assert scenarios and groups["personalization_with_history"]
+    print(json.dumps(report, indent=2))
 
 
 def test_handling_missing_coordinates(recommender):

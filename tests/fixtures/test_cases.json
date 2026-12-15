@@ -1,6 +1,10 @@
 [
   {
     "prefs": ["религия", "церковь"],
+    "evaluation_history": [
+      ["category_opened", "Религия", null, 2],
+      ["recommendation_excluded", null, "peterburg_aleksandriyskiy-stolp-v-sankt-peterburge-istoriya-sozdaniya.html", 1]
+    ],
     "user_location": {"lat": 59.94, "lon": 30.33},
     "expected": [
       {"id": "peterburg_isaakievskiy-sobor"},
@@ -23,6 +27,10 @@
   },
   {
     "prefs": ["искусство", "галерея"],
+    "evaluation_history": [
+      ["category_opened", "История", null, 2],
+      ["recommendation_excluded", null, "peterburg_dvorcovyy-most", 1]
+    ],
     "user_location": {"lat": 59.93, "lon": 30.31},
     "expected": [
       {"id": "peterburg_hermitage"},
