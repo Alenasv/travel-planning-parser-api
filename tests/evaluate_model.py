@@ -21,9 +21,9 @@ def load_cases_from_json():
         return json.load(f)
 
 
-@pytest.fixture(scope="module")
-def recommender():
-    places = load_mock_places() 
+def build_evaluation_recommender(places=None):
+    if places is None:
+        places = load_mock_places()
     
     for p in places:
         coords = p.get("coords")
@@ -35,6 +35,11 @@ def recommender():
             p["lon"] = None
             
     return PlacesRecommender(places)
+
+
+@pytest.fixture(scope="module")
+def recommender():
+    return build_evaluation_recommender()
 
 
 def test_recommendation_compactness(recommender):
@@ -81,17 +86,20 @@ def test_global_hit_rate_threshold(recommender):
     assert hit_rate >= 80.0, f"ошибка текущий Hit Rate@3: {hit_rate:.1f}%"
 
 
-def test_recommendation_metrics_report(recommender):
+def recommendation_metrics(recommender, scenarios=None, cold_start_cases=None, history_types=None):
     top_k = 5
     cluster_by_place = {
         place["id"]: cluster["key"]
         for cluster in recommender.build_clusters()
         for place in cluster["places"]
     }
-    scenarios = load_cases_from_json()
+    if scenarios is None:
+        scenarios = load_cases_from_json()
+    if cold_start_cases is None:
+        cold_start_cases = [{}]
     catalog_ids = {str(place_id).removesuffix(".html") for place_id in cluster_by_place}
     groups = {
-        "cold_start_without_interests": [({}, None, None)],
+        "cold_start_without_interests": [(case, None, None) for case in cold_start_cases],
         "cold_start_with_interests": [(case, None, None) for case in scenarios],
         "personalization_baseline": [
             (case, None, case["evaluation_history"])
@@ -106,6 +114,8 @@ def test_recommendation_metrics_report(recommender):
     for group, runs in groups.items():
         metrics = {}
         for case, history, evaluation_history in runs:
+            if history_types is not None and history is not None:
+                history = [event for event in history if event[0] in history_types]
             prefs = case.get("prefs", [])
             results = recommender.recommend(
                 prefs, user_location=case.get("user_location"),
@@ -150,7 +160,11 @@ def test_recommendation_metrics_report(recommender):
             },
         }
     assert scenarios and groups["personalization_with_history"]
-    print(json.dumps(report, indent=2))
+    return report
+
+
+def test_recommendation_metrics_report(recommender):
+    print(json.dumps(recommendation_metrics(recommender), indent=2))
 
 
 def test_handling_missing_coordinates(recommender):
